@@ -1,15 +1,21 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 	"uptime-checker/internal/argsparser"
 	"uptime-checker/internal/checker"
 	"uptime-checker/internal/pmeter"
 )
 
 func main() {
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	var args []string = slices.Clone(os.Args[1:])
 	var urls []string
@@ -25,7 +31,7 @@ func main() {
 
 	ptime := pmeter.Measure(func() {
 		if parallel {
-			checker.CheckAsync(urls, times)
+			checker.CheckAsync(ctx, urls, times)
 		} else {
 			checker.CheckSync(urls, times)
 		}

@@ -1,59 +1,69 @@
 package checker
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"uptime-checker/internal/pmeter"
 )
 
-func check(url string) (string, int, int64, error) {
+func check(mt *monitorTask) *monitorResponse {
 	var (
 		r   *http.Response
 		err error
 	)
 
 	rt := pmeter.Measure(func() {
-		r, err = http.Get(url)
+		r, err = http.Get(mt.url)
 	}, "ms")
 
 	if err != nil {
-		return "", 0, 0, err
+		return newMonitorResponse(mt.id, mt.url, "", 0, 0, err)
 	}
 
 	r.Body.Close()
 
-	return strings.Split(r.Status, " ")[1], r.StatusCode, int64(rt), nil
+	status := strings.Split(r.Status, " ")[1]
+	code := r.StatusCode
+
+	return newMonitorResponse(mt.id, mt.url, status, code, int64(rt), nil)
 }
 
 func CheckSync(urls []string, times int) {
 	for i, v := range urls {
 		for range times {
-			status, code, rt, err := check(v)
-			if err != nil {
-				fmt.Println(err)
+			mt := newMonitorTask(i+1, v)
+			mr := check(mt)
+			if mr.err != nil {
+				fmt.Println(mr.err)
 				continue
 			}
-			fmt.Printf("%d. %s: [%s] %d - %dms\n", i+1, v, status, code, rt)
+			fmt.Printf("%d. %s: [%s] %d - %dms\n", mr.id, mr.url, mr.status, mr.code, mr.rt)
 		}
 	}
 }
 
-func CheckAsync(urls []string, times int) {
-	var wg sync.WaitGroup
+func CheckAsync(ctx context.Context, urls []string, times int) {
+	numJobs := len(urls) * times
+	jobs := make(chan *monitorTask, numJobs)
+	results := make(chan *monitorResponse, numJobs)
+
+	wp := newWorkerPool(8, jobs, results, check)
+	wp.start(ctx)
 
 	for i, v := range urls {
 		for range times {
-			wg.Go(func() {
-				status, code, rt, err := check(v)
-				if err != nil {
-					fmt.Println(err)
-					return
-				}
-				fmt.Printf("%d. %s: [%s] %d - %dms\n", i+1, v, status, code, rt)
-			})
+			mt := newMonitorTask(i+1, v)
+			jobs <- mt
 		}
 	}
-	wg.Wait()
+
+	close(jobs)
+	wp.wait()
+	close(results)
+
+	for mr := range results {
+		fmt.Printf("%d. %s: [%s] %d - %dms\n", mr.id, mr.url, mr.status, mr.code, mr.rt)
+	}
 }
